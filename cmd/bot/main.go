@@ -47,7 +47,8 @@ func main() {
 
 	// Create a channel to receive signals
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGTERM)
+	// Handle both SIGTERM (systemd/docker stop) and SIGINT (Ctrl+C) so users.json is saved
+	signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT)
 
 	// Start a goroutine to handle the signal
 	go func() {
@@ -117,8 +118,7 @@ func main() {
 			id, _ := key.(int64)
 			user, _ := value.(User)
 			recipient := &tele.User{ID: id, Username: user.Username, FirstName: user.Username, IsBot: user.IsBot}
-			b.Send(recipient, message)
-			if err != nil {
+			if _, err := b.Send(recipient, message); err != nil {
 				log.Printf("Failed to send announcement to user %d: %v", id, err)
 				// Consider adding retry logic or other error handling here
 			}
@@ -143,6 +143,7 @@ func main() {
 		if err := b.Download(file, tempFilePath); err != nil {
 			return c.Send("Failed to download photo.")
 		}
+		defer os.Remove(tempFilePath)
 
 		// Inform the user that their photo is being processed
 		if err := c.Send("Your photo is being processed. Please wait..."); err != nil {
@@ -174,15 +175,13 @@ func main() {
 			return c.Send("File is too large. Telegram bots can only download files up to 20 MB.")
 		}
 
-		// Keep the original file name so the correct extension is preserved
-		fileName := doc.FileName
-		if fileName == "" {
-			fileName = "document.jpg"
-		}
+		// Prefix with a timestamp so concurrent uploads with the same file name don't collide
+		fileName := fmt.Sprintf("%d_%s", time.Now().UnixNano(), doc.FileName)
 		tempFilePath := filepath.Join(os.TempDir(), fileName)
 		if err := b.Download(doc.MediaFile(), tempFilePath); err != nil {
 			return c.Send("Failed to download file.")
 		}
+		defer os.Remove(tempFilePath)
 
 		// Inform the user that their file is being processed
 		if err := c.Send("Your image is being processed. Please wait..."); err != nil {
@@ -199,8 +198,7 @@ func main() {
 		return c.Send(&tele.Photo{File: tele.FromReader(processedImage)})
 	})
 
-	log.Println("Bot started.")
-	defer saveUsers()
+	log.Printf("Bot started, version %s.", Version)
 	b.Start()
 }
 
@@ -265,8 +263,12 @@ func saveUsers() {
 	log.Println("Users saved to file.")
 }
 
+// apiClient is shared by all calls to the image-processing service; the
+// default http.Client has no timeout and could hang a handler forever.
+var apiClient = &http.Client{Timeout: 30 * time.Second}
+
 func getStats() (Stats, error) {
-	resp, err := http.Get(fmt.Sprintf("%s/stats", imageProcessingServerURL))
+	resp, err := apiClient.Get(fmt.Sprintf("%s/stats", imageProcessingServerURL))
 	result := Stats{}
 	if err != nil {
 		return result, fmt.Errorf("failed to send request: %v", err)
@@ -320,7 +322,7 @@ func processImage(filePath string) (io.Reader, error) {
 		headers["Authorization"] = "Bearer " + imageProcessingAPIToken
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := apiClient
 
 	// Submit image for processing
 	resp, err := doWithRetry(client, "POST", imageProcessingServerURL+"/image", headers, func() io.ReadCloser {

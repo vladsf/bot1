@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -81,7 +82,7 @@ func main() {
 	})
 
 	b.Handle("/help", func(c tele.Context) error {
-		return c.Send("Upload your photo and we'll gray scale it for you!")
+		return c.Send("Upload your photo and we'll gray scale it for you! For the best quality, send the image as a file (attachment), not as a photo — Telegram compresses photos but delivers files as-is.")
 	})
 
 	b.Handle("/settings", func(c tele.Context) error {
@@ -149,6 +150,46 @@ func main() {
 		}
 
 		// Send the photo to the image processing server
+		processedImage, err := processImage(tempFilePath)
+		if err != nil {
+			return c.Send("Failed to process image: " + err.Error())
+		}
+
+		// Send the processed image back to the user
+		return c.Send(&tele.Photo{File: tele.FromReader(processedImage)})
+	})
+
+	// Documents sent as files are delivered by Telegram without compression,
+	// unlike photos which are rescaled and re-encoded by the client.
+	const maxFileSize = 20 << 20 // 20 MB, Telegram Bot API download limit
+	b.Handle(tele.OnDocument, func(c tele.Context) error {
+		doc := c.Message().Document
+		if doc == nil {
+			return nil
+		}
+		if !strings.HasPrefix(doc.MIME, "image/") {
+			return c.Send("Please send an image file (for example, .jpg or .png).")
+		}
+		if doc.FileSize > maxFileSize {
+			return c.Send("File is too large. Telegram bots can only download files up to 20 MB.")
+		}
+
+		// Keep the original file name so the correct extension is preserved
+		fileName := doc.FileName
+		if fileName == "" {
+			fileName = "document.jpg"
+		}
+		tempFilePath := filepath.Join(os.TempDir(), fileName)
+		if err := b.Download(doc.MediaFile(), tempFilePath); err != nil {
+			return c.Send("Failed to download file.")
+		}
+
+		// Inform the user that their file is being processed
+		if err := c.Send("Your image is being processed. Please wait..."); err != nil {
+			return err
+		}
+
+		// Send the file to the image processing server
 		processedImage, err := processImage(tempFilePath)
 		if err != nil {
 			return c.Send("Failed to process image: " + err.Error())

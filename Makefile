@@ -31,6 +31,10 @@ fmt:
 test:
 	go test ./...
 
+# Run static analysis
+vet:
+	go vet $(GO_FILES)
+
 # Build a Docker image (optional - for deployment)
 docker:
 	docker build -t vladsf/$(BOT_NAME) .
@@ -53,4 +57,4 @@ deploy: build
 	@ssh $(BOT_REMOTE_HOST) systemctl status $(BOT_NAME).service
 	@echo "Deployment finished at $(shell date '+%Y-%m-%d %H:%M:%S')"
 
-.PHONY: build run dev clean fmt test docker docker-push deploy # Mark targets as phony
+.PHONY: build run dev clean fmt vet test docker docker-push deploy # Mark targets as phony

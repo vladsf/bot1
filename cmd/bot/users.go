@@ -55,12 +55,6 @@ func loadUsers() {
 }
 
 func saveUsers() {
-	file, err := os.Create(usersFilePath)
-	if err != nil {
-		log.Fatalf("Failed to create users file: %v", err)
-	}
-	defer file.Close()
-
 	users := make(map[int64]User)
 	Users.Range(func(key, value interface{}) bool {
 		id, ok := key.(int64)
@@ -75,9 +69,31 @@ func saveUsers() {
 		return true
 	})
 
-	encoder := json.NewEncoder(file)
-	if err := encoder.Encode(users); err != nil {
+	// Write to a temp file and rename so a crash mid-write can never leave
+	// users.json truncated; rename is atomic on Linux.
+	file, err := os.CreateTemp(".", "users.json.tmp")
+	if err != nil {
+		log.Fatalf("Failed to create temporary users file: %v", err)
+	}
+	tmpPath := file.Name()
+
+	if err := json.NewEncoder(file).Encode(users); err != nil {
+		file.Close()
+		os.Remove(tmpPath)
 		log.Fatalf("Failed to encode users to file: %v", err)
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		os.Remove(tmpPath)
+		log.Fatalf("Failed to sync users file: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(tmpPath)
+		log.Fatalf("Failed to close users file: %v", err)
+	}
+	if err := os.Rename(tmpPath, usersFilePath); err != nil {
+		os.Remove(tmpPath)
+		log.Fatalf("Failed to replace users file: %v", err)
 	}
 	log.Println("Users saved to file.")
 }

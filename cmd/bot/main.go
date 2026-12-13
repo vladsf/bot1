@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -144,12 +145,21 @@ func main() {
 			user, _ := value.(User)
 			recipient := &tele.User{ID: id, Username: user.Username, FirstName: user.Username, IsBot: user.IsBot}
 			if _, err := b.Send(recipient, message); err != nil {
+				var teleErr *tele.Error
+				if errors.As(err, &teleErr) && teleErr.Code == http.StatusForbidden {
+					// 403 means the user is deactivated or blocked the bot; the
+					// error is permanent, so stop keeping them in the registry.
+					Users.Delete(id)
+					log.Printf("Removed deactivated/blocked user %d from the registry", id)
+					return true
+				}
 				log.Printf("Failed to send announcement to user %d: %v", id, err)
 				// Consider adding retry logic or other error handling here
 			}
 			time.Sleep(time.Millisecond * 100) // Add a delay to avoid rate limiting
 			return true
 		})
+		saveUsers()
 		return c.Send("Announcement sent to all users!")
 	})
 

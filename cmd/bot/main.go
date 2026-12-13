@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,6 +42,25 @@ var (
 	imageProcessingAPIToken  = getEnv("IMAGE_PROCESSING_API_TOKEN", "")
 	usersFilePath            = "users.json"
 )
+
+// adminIDs gates the /annc broadcast command; empty means /annc is disabled.
+var adminIDs = parseAdminIDs(getEnv("TG_ADMIN_IDS", ""))
+
+func parseAdminIDs(raw string) map[int64]bool {
+	ids := make(map[int64]bool)
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if id, err := strconv.ParseInt(part, 10, 64); err == nil {
+			ids[id] = true
+		} else {
+			log.Printf("Ignoring invalid admin ID %q in TG_ADMIN_IDS: %v", part, err)
+		}
+	}
+	return ids
+}
 
 func main() {
 	loadUsers()
@@ -110,6 +130,11 @@ func main() {
 	})
 
 	b.Handle("/annc", func(c tele.Context) error {
+		sender := c.Sender()
+		if sender == nil || !adminIDs[sender.ID] {
+			// Silently ignore non-admins so the command's existence isn't advertised
+			return nil
+		}
 		message := c.Message().Payload
 		if message == "" {
 			return c.Send("Please provide a message for the announcement.")

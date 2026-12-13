@@ -30,6 +30,7 @@ docker-compose up      # builds both images, reads .env
 - `IMAGE_PROCESSING_SERVER_URL`: `http://localhost:8080` for local runs, `http://blackandwhite:8080` inside docker-compose (the compose service name).
 - Two **separate tokens**: `IMAGE_PROCESSING_API_TOKEN` (sent by the bot) must equal `API_TOKEN` (checked by the blackandwhite service). They are distinct variables.
 - `TG_BOT_TOKEN` from @BotFather; `TG_ENABLE_LOGGER` (any non-empty value) enables telebot middleware logging.
+- `TG_ADMIN_IDS`: comma-separated Telegram numeric IDs allowed to use `/annc`; empty or unset disables the command entirely.
 - `users.json` (bot's user registry) is written to the working directory; on SIGTERM the bot saves users and exits.
 
 ## Deployment

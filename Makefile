@@ -2,12 +2,12 @@
 include .env
 
 BOT_NAME = bot1
-GO_FILES = cmd/bot/*.go
+BOT_DIR = cmd/bot
 VERSION = $(shell git describe --tags --always 2>/dev/null || echo "v0.0.0-dev") # Get version from Git tags
 
-# Build the bot binary
+# Build the bot binary (run inside the module dir; output stays at repo root)
 build:
-	go build -ldflags="-X main.Version=$(VERSION)" -o $(BOT_NAME) $(GO_FILES)
+	go build -C $(BOT_DIR) -ldflags="-X main.Version=$(VERSION)" -o $(CURDIR)/$(BOT_NAME) .
 
 # Run the bot (for development)
 run: build
@@ -25,15 +25,15 @@ clean:
 
 # Format the Go code
 fmt:
-	go fmt $(GO_FILES)
+	go fmt -C $(BOT_DIR) ./...
 
 # Run tests (if you have any)
 test:
-	go test ./...
+	go test -C $(BOT_DIR) ./...
 
 # Run static analysis
 vet:
-	go vet $(GO_FILES)
+	go vet -C $(BOT_DIR) ./...
 
 # Build a Docker image (optional - for deployment)
 docker:

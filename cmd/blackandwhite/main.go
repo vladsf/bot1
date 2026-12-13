@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/jpeg"
 	"image/color"
+	// Register PNG and GIF decoders so image.Decode accepts the formats
+	// the bot now forwards as file attachments.
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"log"
 	"net/http"
@@ -192,7 +196,7 @@ func convertToBlackAndWhite(input io.Reader, output io.Writer) error {
 	// 4. Adaptive Thresholding
 	bwImg := image.NewGray(bounds)
 
-	s := 21 // Window size (radius)
+	s := 21        // Window size (radius)
 	c := int64(15) // Toner saving offset (higher = more white)
 
 	for y := 0; y < height; y++ {
@@ -233,8 +237,18 @@ func convertToBlackAndWhite(input io.Reader, output io.Writer) error {
 	return nil
 }
 
-func min(a, b int) int { if a < b { return a }; return b }
-func max(a, b int) int { if a > b { return a }; return b }
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
 
 func jsonResponse(w http.ResponseWriter, data interface{}) {
 	w.Header().Set("Content-Type", "application/json")

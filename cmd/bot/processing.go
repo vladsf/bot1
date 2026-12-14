@@ -20,6 +20,7 @@ var (
 type Stats struct {
 	TotalRequests  uint64 `json:"total_requests"`
 	TempFilesCount int    `json:"temp_files_count"`
+	Version        string `json:"version"`
 }
 
 // apiClient is shared by all calls to the image-processing service; the

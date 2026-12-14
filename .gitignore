@@ -12,6 +12,7 @@ vendor/
 *.log
 *.tmp
 temp/
+tmp/
 *.swp
 .DS_Store
 

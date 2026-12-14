@@ -49,7 +49,11 @@ func registerHandlers(b *tele.Bot) {
 		if err != nil {
 			return c.Send("Failed to retrieve stats: " + err.Error())
 		}
-		return c.Send(fmt.Sprintf("Stats: %d reqs, %d files", stats.TotalRequests, stats.TempFilesCount))
+		serviceVersion := stats.Version
+		if serviceVersion == "" {
+			serviceVersion = "unknown"
+		}
+		return c.Send(fmt.Sprintf("Stats: %d reqs, %d files, service v%s", stats.TotalRequests, stats.TempFilesCount, serviceVersion))
 	})
 
 	b.Handle("/annc", func(c tele.Context) error {

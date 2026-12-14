@@ -53,7 +53,7 @@ func registerHandlers(b *tele.Bot) {
 		if serviceVersion == "" {
 			serviceVersion = "unknown"
 		}
-		return c.Send(fmt.Sprintf("Stats: %d reqs, %d files, service v%s", stats.TotalRequests, stats.TempFilesCount, serviceVersion))
+		return c.Send(fmt.Sprintf("Stats: %d reqs, %d files, service %s", stats.TotalRequests, stats.TempFilesCount, serviceVersion))
 	})
 
 	b.Handle("/annc", func(c tele.Context) error {

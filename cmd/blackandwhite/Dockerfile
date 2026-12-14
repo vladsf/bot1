@@ -13,8 +13,9 @@ RUN go mod download
 # Copy the source from the current directory to the Working Directory inside the container
 COPY . .
 
-# Build the Go app
-RUN go build -o blackandwhite main.go
+# Build the Go app; VERSION build arg stamps the binary (defaults to dev)
+ARG VERSION=dev
+RUN go build -ldflags="-X main.Version=${VERSION}" -o blackandwhite main.go
 
 # Start a new stage from scratch
 FROM gcr.io/distroless/base-debian12

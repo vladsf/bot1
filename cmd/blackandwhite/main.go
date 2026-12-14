@@ -36,7 +36,11 @@ type ImageResponse struct {
 type Stats struct {
 	TotalRequests  uint64 `json:"total_requests"`
 	TempFilesCount int    `json:"temp_files_count"`
+	Version        string `json:"version"`
 }
+
+// Version is injected at build time via -ldflags "-X main.Version=...".
+var Version string
 
 var tempDir = getEnv("TEMP_DIR", "tmp")
 var apiToken = getEnv("API_TOKEN", "changeme")
@@ -55,7 +59,7 @@ func main() {
 	http.HandleFunc("GET /image", authMiddleware(getImageHandler))
 	http.HandleFunc("GET /stats", statsHandler)
 
-	fmt.Println("Server listening on :8080")
+	fmt.Printf("Server listening on :8080, version %s\n", Version)
 	log.Fatal(http.ListenAndServe(":8080", nil))
 }
 
@@ -148,6 +152,7 @@ func statsHandler(w http.ResponseWriter, r *http.Request) {
 	stats := &Stats{
 		TotalRequests:  atomic.LoadUint64(&requestCounter),
 		TempFilesCount: numFiles,
+		Version:        Version,
 	}
 	jsonResponse(w, stats)
 }

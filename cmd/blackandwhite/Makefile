@@ -15,7 +15,7 @@ all: build push
 
 # Build the Docker image
 build:
-	docker build -t $(IMAGE_TAG) .
+	docker build --build-arg VERSION=$(shell git describe --tags --always 2>/dev/null || echo dev) -t $(IMAGE_TAG) .
 
 # Push the Docker image to the repository
 push:

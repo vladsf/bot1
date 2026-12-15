@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -66,7 +67,10 @@ func main() {
 func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := r.Header.Get("Authorization")
-		if token == "" || token != "Bearer "+apiToken {
+		// Constant-time comparison so response timing doesn't leak how many
+		// leading bytes of the token were guessed correctly.
+		expected := "Bearer " + apiToken
+		if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}

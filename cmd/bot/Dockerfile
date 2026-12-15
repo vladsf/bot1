@@ -19,11 +19,12 @@ RUN go build -o bot1 main.go
 # Start a new stage from scratch
 FROM gcr.io/distroless/base-debian12
 
-# Copy the Pre-built binary file from the previous stage
-COPY --from=builder /app/bot1 /app/bot1
+# Copy the Pre-built binary file from the previous stage.
+# Outside /app so a volume can be mounted there for users.json persistence.
+COPY --from=builder /app/bot1 /usr/local/bin/bot1
 
-# Set the working directory
+# Working directory is where users.json is written
 WORKDIR /app
 
 # Command to run the executable
-ENTRYPOINT ["./bot1"]
+ENTRYPOINT ["bot1"]

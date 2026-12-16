@@ -6,8 +6,9 @@ Two **independent Go modules** (no root module — `go build ./...` from the rep
 
 - `cmd/bot` — Telegram bot (telebot v4) that converts photos to printer-friendly grayscale
 - `cmd/blackandwhite` — HTTP image-processing microservice (port 8080) the bot calls
+- `services/blackandwhite-rs` — experimental Rust (axum) rewrite of the blackandwhite service, same API/env contract; kept side by side with the Go original for performance comparison
 
-Always run Go commands from inside the respective `cmd/` directory.
+Always run Go commands from inside the respective `cmd/` directory; Rust commands from `services/blackandwhite-rs`.
 
 ## Commands
 

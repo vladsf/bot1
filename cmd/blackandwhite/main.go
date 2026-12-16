@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -143,12 +144,17 @@ func getImageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Respond with the image
-	w.Header().Set("Content-Type", "image/jpeg")
-	if err := jpeg.Encode(w, img, nil); err != nil {
+	// Encode before touching the response writer so a failure can still
+	// return a proper 500 instead of a half-written 200.
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
 		http.Error(w, "Failed to encode image", http.StatusInternalServerError)
 		return
 	}
+
+	// Respond with the image
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Write(buf.Bytes())
 }
 
 func statsHandler(w http.ResponseWriter, r *http.Request) {

@@ -80,6 +80,13 @@ func authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// Bounded concurrent image processing: excess requests queue instead of
+// multiplying peak memory (OOM protection, parity with the Rust service).
+const maxConcurrentProcessing = 2
+const maxPixels = 24_000_000
+
+var processingSem = make(chan struct{}, maxConcurrentProcessing)
+
 func imageHandler(w http.ResponseWriter, r *http.Request) {
 	// Parse the multipart form
 	if err := r.ParseMultipartForm(10 << 20); err != nil {
@@ -95,6 +102,21 @@ func imageHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
+	// Cheap dimension probe; reject absurd sizes before decoding.
+	cfg, _, err := image.DecodeConfig(file)
+	if err != nil {
+		http.Error(w, "Failed to decode image", http.StatusInternalServerError)
+		return
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > maxPixels {
+		http.Error(w, "Image is too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if _, err := file.Seek(0, 0); err != nil {
+		http.Error(w, "Failed to read file", http.StatusInternalServerError)
+		return
+	}
+
 	// Generate a unique ID for the image
 	id := uuid.New().String()
 	tempFilePath := filepath.Join(tempDir, id+".jpg")
@@ -106,6 +128,10 @@ func imageHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tempFile.Close()
+
+	// Queue instead of piling up memory when many large images arrive at once.
+	processingSem <- struct{}{}
+	defer func() { <-processingSem }()
 
 	// Convert the image to black and white and save it
 	if err := convertToBlackAndWhite(file, tempFile); err != nil {

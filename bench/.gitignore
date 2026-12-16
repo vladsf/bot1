@@ -1,0 +1,6 @@
+*.jpg
+results.txt
+server-*.log
+*.lua
+bw-go
+tmp-*

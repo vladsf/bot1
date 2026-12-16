@@ -19,9 +19,19 @@ const MEAN_OFFSET: i64 = 15;
 /// Converts an image to printer-friendly black and white:
 /// grayscale -> contrast boost -> sharpen -> adaptive threshold.
 pub fn convert_to_black_and_white(img: &image::DynamicImage) -> GrayImage {
+    // Each step's input is dropped as soon as it's consumed so peak memory
+    // holds at most two buffers (current + previous).
     let gray = to_grayscale_601(img);
-    let adjusted = adjust_contrast(&gray);
-    let sharpened = unsharp_mask(&adjusted, SHARPEN_AMOUNT);
+    let adjusted = {
+        let adjusted = adjust_contrast(&gray);
+        drop(gray);
+        adjusted
+    };
+    let sharpened = {
+        let sharpened = unsharp_mask(&adjusted, SHARPEN_AMOUNT);
+        drop(adjusted);
+        sharpened
+    };
     adaptive_threshold(&sharpened, WINDOW_RADIUS, MEAN_OFFSET)
 }
 
@@ -65,46 +75,74 @@ fn unsharp_mask(img: &GrayImage, amount: f32) -> GrayImage {
     out
 }
 
-/// Bradley-style adaptive thresholding via an integral image, a direct port
-/// of the Go implementation: a pixel darker than its local mean minus the
-/// offset becomes black, everything else becomes white.
+/// Bradley-style adaptive thresholding with a streaming sliding window, a
+/// memory-optimized replacement for the integral-image approach: a pixel
+/// darker than its local mean minus the offset becomes black, everything
+/// else becomes white.
+///
+/// Instead of an O(width * height) integral image (~8 bytes/pixel), this
+/// keeps only per-column sums for the current row window (O(width)) plus a
+/// horizontally sliding row sum, so peak memory stays flat regardless of
+/// image size. Produces bit-identical output to the integral version.
 fn adaptive_threshold(img: &GrayImage, radius: i64, offset: i64) -> GrayImage {
     let (width, height) = img.dimensions();
     let w = width as i64;
     let h = height as i64;
 
-    // Integral image with an extra row/column of zeros so window sums
-    // need no boundary special cases.
-    let mut integral = vec![0i64; ((width + 1) * (height + 1)) as usize];
-    for y in 0..h {
-        let mut row_sum: i64 = 0;
-        for x in 0..w {
-            row_sum += img.get_pixel(x as u32, y as u32).0[0] as i64;
-            let idx = ((y + 1) * (w + 1) + (x + 1)) as usize;
-            integral[idx] = integral[((y) * (w + 1) + (x + 1)) as usize] + row_sum;
-        }
-    }
+    // Per-column sums of the pixels inside the current row window
+    // [cur_y1, cur_y2].
+    let mut col_sums = vec![0i64; w as usize];
+    let mut cur_y1: i64 = 0;
+    let mut cur_y2: i64 = -1; // empty window
 
-    let window_sum = |x1: i64, y1: i64, x2: i64, y2: i64| -> i64 {
-        let stride = (w + 1) as usize;
-        integral[((y2 + 1) * stride as i64 + x2 + 1) as usize]
-            - integral[((y1 + 1) * stride as i64 + x2 + 1) as usize]
-            - integral[((y2 + 1) * stride as i64 + x1) as usize]
-            + integral[((y1 + 1) * stride as i64 + x1) as usize]
+    let add_row = |col_sums: &mut Vec<i64>, y: i64| {
+        for x in 0..w {
+            col_sums[x as usize] += img.get_pixel(x as u32, y as u32).0[0] as i64;
+        }
+    };
+    let remove_row = |col_sums: &mut Vec<i64>, y: i64| {
+        for x in 0..w {
+            col_sums[x as usize] -= img.get_pixel(x as u32, y as u32).0[0] as i64;
+        }
     };
 
     let mut out = GrayImage::new(width, height);
     for y in 0..h {
-        let y1 = (y - radius).max(0);
-        let y2 = (y + radius).min(h - 1);
+        // Slide the row window to [max(0, y-s), min(h-1, y+s)].
+        let wy2 = (y + radius).min(h - 1);
+        let wy1 = (y - radius).max(0);
+        while cur_y2 < wy2 {
+            cur_y2 += 1;
+            add_row(&mut col_sums, cur_y2);
+        }
+        while cur_y1 < wy1 {
+            remove_row(&mut col_sums, cur_y1);
+            cur_y1 += 1;
+        }
+
+        // Horizontally sliding sum over col_sums for columns [x1, x2].
+        let mut x1 = (-radius).max(0);
+        let mut x2 = radius.min(w - 1);
+        let mut sum: i64 = col_sums[x1 as usize..=(x2 as usize)].iter().sum();
         for x in 0..w {
-            let x1 = (x - radius).max(0);
-            let x2 = (x + radius).min(w - 1);
-            let count = (x2 - x1 + 1) * (y2 - y1 + 1);
-            let local_mean = window_sum(x1, y1, x2, y2) / count;
+            let count = (x2 - x1 + 1) * (cur_y2 - cur_y1 + 1);
+            let local_mean = sum / count;
             let pixel = img.get_pixel(x as u32, y as u32).0[0] as i64;
             let value = if pixel < local_mean - offset { 0 } else { 255 };
             out.put_pixel(x as u32, y as u32, Luma([value as u8]));
+
+            if x + 1 < w {
+                let nx1 = (x + 1 - radius).max(0);
+                let nx2 = (x + 1 + radius).min(w - 1);
+                if nx2 > x2 {
+                    sum += col_sums[nx2 as usize];
+                }
+                if nx1 > x1 {
+                    sum -= col_sums[x1 as usize];
+                }
+                x1 = nx1;
+                x2 = nx2;
+            }
         }
     }
     out
@@ -151,6 +189,85 @@ mod tests {
         assert_eq!(out.get_pixel(1, 1).0[0], 0);
         assert_eq!(out.get_pixel(0, 0).0[0], 255);
         assert_eq!(out.get_pixel(2, 2).0[0], 255);
+    }
+
+    #[test]
+    fn streaming_threshold_matches_integral_reference() {
+        // Reference implementation: the original integral-image version.
+        fn integral_threshold(img: &GrayImage, radius: i64, offset: i64) -> GrayImage {
+            let (width, height) = img.dimensions();
+            let w = width as i64;
+            let h = height as i64;
+            let mut integral = vec![0i64; ((width + 1) * (height + 1)) as usize];
+            for y in 0..h {
+                let mut row_sum: i64 = 0;
+                for x in 0..w {
+                    row_sum += img.get_pixel(x as u32, y as u32).0[0] as i64;
+                    let idx = ((y + 1) * (w + 1) + (x + 1)) as usize;
+                    integral[idx] = integral[((y) * (w + 1) + (x + 1)) as usize] + row_sum;
+                }
+            }
+            let window_sum = |x1: i64, y1: i64, x2: i64, y2: i64| -> i64 {
+                // Inclusive integral image: integral[(y+1)*stride + (x+1)] holds
+                // the sum of rows 0..=y, cols 0..=x. Mirrors the Go version's
+                // boundary guards (subtract the row/col *before* the window).
+                let stride = (w + 1) as usize;
+                let mut sum = integral[((y2 + 1) * stride as i64 + x2 + 1) as usize];
+                if y1 > 0 {
+                    sum -= integral[(y1 * stride as i64 + x2 + 1) as usize];
+                }
+                if x1 > 0 {
+                    sum -= integral[((y2 + 1) * stride as i64 + x1) as usize];
+                }
+                if y1 > 0 && x1 > 0 {
+                    sum += integral[(y1 * stride as i64 + x1) as usize];
+                }
+                sum
+            };
+            let mut out = GrayImage::new(width, height);
+            for y in 0..h {
+                let y1 = (y - radius).max(0);
+                let y2 = (y + radius).min(h - 1);
+                for x in 0..w {
+                    let x1 = (x - radius).max(0);
+                    let x2 = (x + radius).min(w - 1);
+                    let count = (x2 - x1 + 1) * (y2 - y1 + 1);
+                    let local_mean = window_sum(x1, y1, x2, y2) / count;
+                    let pixel = img.get_pixel(x as u32, y as u32).0[0] as i64;
+                    let value = if pixel < local_mean - offset { 0 } else { 255 };
+                    out.put_pixel(x as u32, y as u32, Luma([value as u8]));
+                }
+            }
+            out
+        }
+
+        // Deterministic pseudo-random images of odd shapes, including
+        // smaller than the window radius, to exercise all boundary paths.
+        let mut seed: u64 = 0x12345678;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as u8
+        };
+        for &(w, h, radius) in &[
+            (37u32, 23u32, 5i64),
+            (64, 64, 21),
+            (5, 5, 21),  // window much larger than image
+            (1, 100, 7), // single column
+            (100, 1, 7), // single row
+            (9, 17, 0),  // degenerate radius
+        ] {
+            let mut img = GrayImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    img.put_pixel(x, y, Luma([next()]));
+                }
+            }
+            let streaming = adaptive_threshold(&img, radius, 15);
+            let reference = integral_threshold(&img, radius, 15);
+            assert_eq!(streaming, reference, "mismatch at {w}x{h} radius {radius}");
+        }
     }
 
     #[test]

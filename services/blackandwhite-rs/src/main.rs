@@ -18,6 +18,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+use tokio::sync::Semaphore;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 
@@ -32,11 +33,22 @@ const VERSION: &str = match option_env!("VERSION") {
 /// Telegram Bot API download limit (20 MB), leave headroom.
 const MAX_BODY_SIZE: usize = 32 << 20;
 
+/// Simultaneous image-processing tasks; requests beyond this wait in queue.
+/// Bounds peak memory to roughly N * (decoded + working buffers).
+const MAX_CONCURRENT_PROCESSING: usize = 2;
+
+/// Images above this pixel count are rejected outright.
+const MAX_PIXELS: u64 = 24_000_000;
+
 #[derive(Clone)]
 struct AppState {
     temp_dir: Arc<String>,
     api_token: Arc<String>,
     request_counter: Arc<AtomicU64>,
+    /// Caps concurrent image-processing tasks so a burst of large uploads
+    /// queues instead of exhausting memory (OOM under 3+ concurrent 4MB
+    /// files is otherwise reachable on small instances).
+    processing_permits: Arc<Semaphore>,
 }
 
 #[derive(Serialize)]
@@ -65,6 +77,7 @@ async fn run() {
         temp_dir: Arc::new(temp_dir.clone()),
         api_token: Arc::new(api_token),
         request_counter: Arc::new(AtomicU64::new(0)),
+        processing_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_PROCESSING)),
     };
 
     tokio::spawn(cleanup_old_files(temp_dir));
@@ -136,23 +149,73 @@ async fn upload_image(State(state): State<AppState>, mut multipart: Multipart) -
     let id = uuid::Uuid::new_v4().to_string();
     let temp_dir = state.temp_dir.clone();
 
+    // Queue instead of piling up memory when many large images arrive at once.
+    let permit = state
+        .processing_permits
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("semaphore closed");
+
     // CPU-bound work must leave the async runtime, like Go does implicitly.
     let id_for_task = id.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<(), image::ImageError> {
+    let result = tokio::task::spawn_blocking(move || -> Result<(), PipelineError> {
         let img = image::load_from_memory(&bytes)?;
+        let (w, h) = (img.width() as u64, img.height() as u64);
+        if w * h > MAX_PIXELS {
+            return Err(PipelineError::TooLarge);
+        }
         let bw = pipeline::convert_to_black_and_white(&img);
+        drop(img);
         let path = std::path::Path::new(&*temp_dir).join(format!("{id_for_task}.jpg"));
         let file = std::fs::File::create(path)?;
         // Quality 75 matches Go's jpeg.Encode default.
         bw.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
             file, 75,
-        ))
+        ))?;
+        Ok(())
     })
     .await;
 
+    drop(permit);
+
     match result {
         Ok(Ok(())) => Json(json!({ "id": id })).into_response(),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "Failed to convert image").into_response(),
+        Ok(Err(PipelineError::TooLarge)) => {
+            (StatusCode::PAYLOAD_TOO_LARGE, "Image is too large").into_response()
+        }
+        Ok(Err(PipelineError::Image(e))) => {
+            eprintln!("Failed to convert image: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Failed to convert image").into_response()
+        }
+        Ok(Err(PipelineError::Io(e))) => {
+            eprintln!("Failed to store image: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Failed to convert image").into_response()
+        }
+        Err(e) => {
+            eprintln!("Processing task panicked: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "Failed to convert image").into_response()
+        }
+    }
+}
+
+/// Errors surfaced from the blocking pipeline task.
+#[derive(Debug)]
+enum PipelineError {
+    TooLarge,
+    Image(image::ImageError),
+    Io(std::io::Error),
+}
+
+impl From<image::ImageError> for PipelineError {
+    fn from(e: image::ImageError) -> Self {
+        PipelineError::Image(e)
+    }
+}
+
+impl From<std::io::Error> for PipelineError {
+    fn from(e: std::io::Error) -> Self {
+        PipelineError::Io(e)
     }
 }
 

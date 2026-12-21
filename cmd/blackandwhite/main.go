@@ -193,12 +193,23 @@ func statsHandler(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, stats)
 }
 
+// Images with a shorter side below this are upscaled before conversion:
+// interpolation before binarization produces clearer print output than
+// thresholding a low-resolution photo (~A4 width at 300 DPI).
+const targetMinSide = 2400
+
+// Upper bound on the upscale factor so tiny thumbnails don't explode.
+const maxUpscale = 4.0
+
 func convertToBlackAndWhite(input io.Reader, output io.Writer) error {
 	// Decode the image
 	img, _, err := image.Decode(input)
 	if err != nil {
 		return fmt.Errorf("failed to decode image: %v", err)
 	}
+
+	// 0. Upscale small images so interpolation happens before binarization
+	img = upscaleSmall(img)
 
 	// 1. Contrast Stretch (Normalization)
 	// This pulls the text out of the "gray" mud before we process it.
@@ -276,6 +287,22 @@ func convertToBlackAndWhite(input io.Reader, output io.Writer) error {
 	}
 
 	return nil
+}
+
+// upscaleSmall upscales so the shorter side reaches targetMinSide, capped at
+// maxUpscale. Larger images pass through untouched.
+func upscaleSmall(img image.Image) image.Image {
+	bounds := img.Bounds()
+	shorter := min(bounds.Dx(), bounds.Dy())
+	if shorter <= 0 || shorter >= targetMinSide {
+		return img
+	}
+	factor := float64(targetMinSide) / float64(shorter)
+	factor = min(factor, maxUpscale)
+	newW := max(int(float64(bounds.Dx())*factor+0.5), 1)
+	newH := max(int(float64(bounds.Dy())*factor+0.5), 1)
+	log.Printf("Upscaling image from %dx%d to %dx%d (factor %.2f)", bounds.Dx(), bounds.Dy(), newW, newH, factor)
+	return imaging.Resize(img, newW, newH, imaging.Linear)
 }
 
 func jsonResponse(w http.ResponseWriter, data interface{}) {

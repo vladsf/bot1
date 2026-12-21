@@ -2,7 +2,7 @@
 //! convertToBlackAndWhite (grayscale, contrast, sharpen, adaptive
 //! thresholding via integral image).
 
-use image::{GrayImage, Luma};
+use image::{imageops::FilterType, GenericImageView, GrayImage, Luma};
 
 /// Contrast adjustment percentage, mirroring imaging.AdjustContrast(20).
 const CONTRAST: f32 = 20.0;
@@ -16,12 +16,21 @@ const WINDOW_RADIUS: i64 = 21;
 /// Toner-saving offset subtracted from the local mean (Go constant c = 15).
 const MEAN_OFFSET: i64 = 15;
 
+/// Images with a shorter side below this are upscaled before conversion:
+/// interpolation before binarization produces clearer print output than
+/// thresholding a low-resolution photo (~A4 width at 300 DPI).
+const TARGET_MIN_SIDE: u32 = 2400;
+
+/// Upper bound on the upscale factor so tiny thumbnails don't explode.
+const MAX_UPSCALE: f32 = 4.0;
+
 /// Converts an image to printer-friendly black and white:
-/// grayscale -> contrast boost -> sharpen -> adaptive threshold.
+/// upscale small input -> grayscale -> contrast boost -> sharpen -> adaptive threshold.
 pub fn convert_to_black_and_white(img: &image::DynamicImage) -> GrayImage {
+    let upscaled = upscale_small(img);
     // Each step's input is dropped as soon as it's consumed so peak memory
     // holds at most two buffers (current + previous).
-    let gray = to_grayscale_601(img);
+    let gray = to_grayscale_601(&upscaled);
     let adjusted = {
         let adjusted = adjust_contrast(&gray);
         drop(gray);
@@ -33,6 +42,22 @@ pub fn convert_to_black_and_white(img: &image::DynamicImage) -> GrayImage {
         sharpened
     };
     adaptive_threshold(&sharpened, WINDOW_RADIUS, MEAN_OFFSET)
+}
+
+/// Upscales so the shorter side reaches TARGET_MIN_SIDE, capped at
+/// MAX_UPSCALE. Larger images pass through untouched.
+fn upscale_small(img: &image::DynamicImage) -> image::DynamicImage {
+    let (width, height) = img.dimensions();
+    let shorter = width.min(height);
+    if shorter == 0 || shorter >= TARGET_MIN_SIDE {
+        return img.clone();
+    }
+    let factor = (TARGET_MIN_SIDE as f32 / shorter as f32).min(MAX_UPSCALE);
+    let new_w = ((width as f32 * factor).round() as u32).max(1);
+    let new_h = ((height as f32 * factor).round() as u32).max(1);
+    let resized = img.resize(new_w, new_h, FilterType::CatmullRom);
+    eprintln!("Upscaled image from {width}x{height} to {new_w}x{new_h} (factor {factor:.2})");
+    resized
 }
 
 /// Rec.601 luma, matching golang.org/x/image/draw and imaging.Grayscale
@@ -268,6 +293,31 @@ mod tests {
             let reference = integral_threshold(&img, radius, 15);
             assert_eq!(streaming, reference, "mismatch at {w}x{h} radius {radius}");
         }
+    }
+
+    #[test]
+    fn small_images_are_upscaled_to_target() {
+        // 589x900 -> shorter side 589 * 4.0 (capped) = 2356
+        let img = image::DynamicImage::new_rgba8(589, 900);
+        let out = upscale_small(&img);
+        assert_eq!(out.width(), 2356);
+        assert_eq!(out.height(), 3600);
+    }
+
+    #[test]
+    fn upscale_stops_at_target_not_factor() {
+        // 1000x1000 -> factor 2.4 to reach 2400, under the 4x cap
+        let img = image::DynamicImage::new_rgba8(1000, 1000);
+        let out = upscale_small(&img);
+        assert_eq!(out.width(), 2400);
+    }
+
+    #[test]
+    fn large_images_pass_through_unchanged() {
+        let img = image::DynamicImage::new_rgba8(3000, 4000);
+        let out = upscale_small(&img);
+        assert_eq!(out.width(), 3000);
+        assert_eq!(out.height(), 4000);
     }
 
     #[test]

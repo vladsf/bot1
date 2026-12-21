@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -118,7 +119,7 @@ func registerHandlers(b *tele.Bot) {
 		}
 
 		// Send the processed image back to the user
-		return c.Send(&tele.Photo{File: tele.FromReader(processedImage)})
+		return sendResult(c, processedImage, "")
 	})
 
 	// Documents sent as files are delivered by Telegram without compression,
@@ -156,6 +157,24 @@ func registerHandlers(b *tele.Bot) {
 		}
 
 		// Send the processed image back to the user
-		return c.Send(&tele.Photo{File: tele.FromReader(processedImage)})
+		return sendResult(c, processedImage, doc.FileName)
 	})
+}
+
+// sendResult delivers the processed image as a document so Telegram
+// doesn't re-compress it, matching the quality of the input path.
+func sendResult(c tele.Context, processed io.Reader, originalName string) error {
+	var name string
+	if originalName == "" {
+		name = "photo_" + time.Now().Format("20060102_150405") + ".jpg"
+	} else {
+		ext := filepath.Ext(originalName)
+		name = strings.TrimSuffix(originalName, ext) + "_bw.jpg"
+	}
+	doc := &tele.Document{
+		File:     tele.FromReader(processed),
+		FileName: name,
+		MIME:     "image/jpeg",
+	}
+	return c.Send(doc)
 }

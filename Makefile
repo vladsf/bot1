@@ -43,6 +43,10 @@ docker:
 docker-push: docker
 	docker push vladsf/$(BOT_NAME)
 
+# Build and push the Rust image service (delegates to services/blackandwhite-rs)
+rust-image:
+	make -C services/blackandwhite-rs all
+
 # Deploy the bot binary (optional)
 deploy: build
 	@echo "Starting deployment at $(shell date '+%Y-%m-%d %H:%M:%S')"
@@ -57,4 +61,4 @@ deploy: build
 	@ssh $(BOT_REMOTE_HOST) systemctl status $(BOT_NAME).service
 	@echo "Deployment finished at $(shell date '+%Y-%m-%d %H:%M:%S')"
 
-.PHONY: build run dev clean fmt vet test docker docker-push deploy # Mark targets as phony
+.PHONY: build run dev clean fmt vet test docker docker-push rust-image deploy # Mark targets as phony
